@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tourenbuch">
+  <meta name="theme-color" content="#1f4f7f">
+  <title>Tourenbuch</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <!-- Home -->
+    <section id="view-home" class="view">
+      <header class="bar">
+        <h1>Tourenbuch</h1>
+        <button class="icon-btn" id="btn-reload" aria-label="Neu laden">&#x21bb;</button>
+      </header>
+      <div id="status-home" class="status" hidden></div>
+      <div class="cards">
+        <div class="card"><p class="lbl" id="lbl-year">Total dieses Jahr</p><p class="big" id="total-year">–</p></div>
+        <div class="card"><p class="lbl">Total gesamt</p><p class="big" id="total-all">–</p></div>
+      </div>
+      <table class="counts">
+        <thead><tr><th>Tourenart</th><th id="th-year">Jahr</th><th>Gesamt</th></tr></thead>
+        <tbody id="counts-body"></tbody>
+      </table>
+      <button class="primary wide" id="btn-new-home">+ Neue Tour</button>
+    </section>
+
+    <!-- Liste -->
+    <section id="view-list" class="view" hidden>
+      <header class="bar">
+        <h1>Liste</h1>
+        <button class="icon-btn" id="btn-new-list" aria-label="Neue Tour">+</button>
+      </header>
+      <input type="search" id="search" placeholder="Suchen: Gipfel, Gebiet, Partner/in …" autocomplete="off">
+      <div class="pills" id="filter-pills"></div>
+      <div id="status-list" class="status" hidden></div>
+      <ul class="entries" id="entries"></ul>
+    </section>
+
+    <!-- Formular -->
+    <section id="view-form" class="view" hidden>
+      <header class="bar form-bar">
+        <button class="link" id="btn-cancel">Abbrechen</button>
+        <h1 id="form-title">Neue Tour</h1>
+        <button class="link strong" id="btn-save">Sichern</button>
+      </header>
+      <form id="tour-form" novalidate>
+        <label>Datum<input type="date" id="f-datum" required></label>
+        <span class="lbl-plain">Tourenart</span>
+        <div class="segmented" id="f-art" role="radiogroup"></div>
+        <label>Gebiet<input type="text" id="f-gebiet" list="dl-gebiet" autocomplete="off"></label>
+        <div class="place">
+          <label><span id="lbl-gipfel">Gipfel</span><input type="text" id="f-gipfel" list="dl-gipfel" autocomplete="off"></label>
+          <label>Höhe (m ü. M.)<input type="number" id="f-hoehe" inputmode="numeric" min="0" step="1"></label>
+        </div>
+        <label><span id="lbl-route">Route</span><input type="text" id="f-route" autocomplete="off"></label>
+        <div class="two">
+          <label><span id="lbl-grad">Schwierigkeit</span><select id="f-grad"></select></label>
+          <label><span id="lbl-hm">Höhenmeter</span><input type="number" id="f-hm" inputmode="numeric" min="0" step="1"></label>
+        </div>
+        <label>Partner/in<input type="text" id="f-partner" list="dl-partner" autocomplete="off" placeholder="Namen mit Komma trennen"></label>
+        <label>Bemerkungen<textarea id="f-bem" rows="3"></textarea></label>
+        <p class="error" id="form-error" hidden></p>
+        <button type="button" class="danger wide" id="btn-delete" hidden>Tour löschen</button>
+      </form>
+      <datalist id="dl-gebiet"></datalist>
+      <datalist id="dl-gipfel"></datalist>
+      <datalist id="dl-partner"></datalist>
+    </section>
+
+    <!-- Einstellungen -->
+    <section id="view-settings" class="view" hidden>
+      <header class="bar"><h1>Einstellungen</h1></header>
+      <span class="lbl-plain">Microsoft-Konto</span>
+      <div class="row-box">
+        <span id="account-name">Nicht angemeldet</span>
+        <button class="link" id="btn-login">Anmelden</button>
+      </div>
+      <label>Excel-Datei auf OneDrive
+        <input type="text" id="s-path" placeholder="Dokumente/Berge/Tourenbuch.xlsx" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <p class="hint">Pfad ab OneDrive-Hauptordner oder einen Freigabe-Link der Datei einfügen.</p>
+      <button class="wide" id="btn-test">Speichern und Verbindung testen</button>
+      <div id="status-settings" class="status" hidden></div>
+      <p class="hint small" id="app-version"></p>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-view="home" class="on"><span class="ico">&#x2302;</span>Home</button>
+    <button data-view="list"><span class="ico">&#x2630;</span>Liste</button>
+    <button data-view="settings"><span class="ico">&#x2699;</span>Einstellungen</button>
+  </nav>
+
+  <div id="busy" hidden><div class="spinner"></div></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.28.1/lib/msal-browser.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
