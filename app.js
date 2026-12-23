@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "1.1";
+  const VERSION = "1.2";
   const CFG = Object.assign({ clientId: "", tableName: "tblTouren", authority: "https://login.microsoftonline.com/consumers" },
     window.TOURENBUCH_CONFIG || {});
   const SCOPES = ["User.Read", "Files.ReadWrite"];
@@ -92,7 +92,7 @@
     async load() { return this.data(); },
     async add(t) { const d = this.data(); d.push(t); this.save(d); },
     async update(t) { const d = this.data().map((x) => (x.id === t.id ? t : x)); this.save(d); },
-    async remove(id) { this.save(this.data().filter((x) => x.id !== id)); }
+    async remove(t) { this.save(this.data().filter((x) => x.id !== t.id)); }
   };
 
   // ---------- Anmeldung bei Microsoft ----------
@@ -133,7 +133,7 @@
     if (!res.ok) {
       let msg = res.status + " " + res.statusText;
       try { const j = await res.json(); if (j.error) msg = j.error.code + ": " + j.error.message; } catch (_) { /* leer */ }
-      if (res.status === 404) msg = "Datei oder Tabelle nicht gefunden. Pfad prüfen. (" + msg + ")";
+      if (res.status === 404) msg = "Datei nicht gefunden. Pfad prüfen. (" + msg + ")";
       const err = new Error(msg); err.status = res.status; throw err;
     }
     if (res.status === 204) return null;
@@ -141,32 +141,31 @@
     return txt ? JSON.parse(txt) : null;
   }
 
+  // Privates OneDrive unterstützt die Excel-Schnittstelle von Microsoft nicht. Deshalb wird die
+  // Datei geladen, in der App geändert (excel.js) und als Ganzes zurückgespeichert.
+  const SAME = ["datum", "art", "gebiet", "gipfel", "hoehe", "route", "grad", "hm", "partner", "bem"];
+  const toNum = (v) => (v === "" || v == null ? "" : Number.isFinite(Number(v)) ? Number(v) : String(v));
+
   const ExcelStore = {
-    baseCache: null,
     filePath() { return (localStorage.getItem("tb-path") || "").trim(); },
-    async base() {
+    itemUrl() {
       const p = this.filePath();
       if (!p) throw new Error("Bitte in den Einstellungen den Pfad zur Excel-Datei eintragen.");
-      if (this.baseCache && this.baseCache.p === p) return this.baseCache.b;
-      let b;
       if (/^https?:\/\//i.test(p)) {
         const enc = "u!" + btoa(unescape(encodeURIComponent(p))).replace(/=+$/, "").replace(/\//g, "_").replace(/\+/g, "-");
-        const item = await gfetch(`/shares/${enc}/driveItem?$select=id,name,parentReference`);
-        b = `/drives/${item.parentReference.driveId}/items/${item.id}`;
-      } else {
-        const clean = p.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
-        b = `/me/drive/root:/${clean}:`;
+        return `/shares/${enc}/driveItem`;
       }
-      this.baseCache = { p, b };
-      return b;
+      return "/me/drive/root:/" + p.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
     },
-    async tbl() { return (await this.base()) + `/workbook/tables/${encodeURIComponent(CFG.tableName)}`; },
-
-    // Liest die ganze Tabelle; merkt sich Spaltenreihenfolge und Zeilennummern
+    // Lädt immer den aktuellen Stand der Datei
     async read() {
-      const r = await gfetch((await this.tbl()) + "/range?$select=values");
-      const values = r.values || [];
-      const header = (values[0] || []).map(norm);
+      const item = await gfetch(this.itemUrl(), { cache: "no-store" });
+      const url = item["@microsoft.graph.downloadUrl"];
+      if (!url) throw new Error("Der Pfad zeigt nicht auf eine Datei.");
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error("Die Excel-Datei konnte nicht geladen werden (" + res.status + ").");
+      const file = await ExcelFile.open(await res.arrayBuffer(), CFG.tableName);
+      const header = file.header().map(norm);
       const idx = {};
       const missing = [];
       for (const [name, key] of COLS) {
@@ -174,57 +173,49 @@
         if (i < 0) missing.push(name); else idx[key] = i;
       }
       if (missing.length) throw new Error("In der Tabelle fehlen Spalten: " + missing.join(", "));
-      const rows = []; let emptyRow = -1;
-      for (let i = 1; i < values.length; i++) {
-        const v = values[i];
-        const t = {};
-        for (const [, key] of COLS) t[key] = v[idx[key]];
-        const isEmpty = v.every((c) => c === "" || c == null);
-        if (isEmpty) { if (emptyRow < 0) emptyRow = i - 1; continue; }
-        t.datum = toIso(t.datum);
-        for (const k of ["art", "gebiet", "gipfel", "route", "grad", "partner", "bem", "id"]) t[k] = t[k] == null ? "" : String(t[k]);
-        for (const k of ["hoehe", "hm"]) t[k] = t[k] === "" || t[k] == null ? "" : Number(t[k]);
-        t._row = i - 1;
+      const rows = [];
+      file.rows().forEach((v, i) => {
+        if (v.every((c) => c === "")) return;
+        const t = { _row: i };
+        for (const [, key] of COLS) t[key] = String(v[idx[key]]);
+        t.datum = toIso(v[idx.datum]);
+        t.hoehe = toNum(v[idx.hoehe]);
+        t.hm = toNum(v[idx.hm]);
         rows.push(t);
+      });
+      return { item, file, idx, rows };
+    },
+    toValues(t, idx) {
+      const out = {};
+      for (const [, key] of COLS) out[idx[key]] = key === "datum" ? toSerial(t.datum) : t[key];
+      return out;
+    },
+    // Direkt in Excel erfasste Touren haben keine ID: dann über den Inhalt suchen
+    findRow(rows, orig) {
+      const row = rows.find((x) => (orig.id ? x.id === orig.id : !x.id && SAME.every((k) => x[k] === orig[k])));
+      if (!row) throw new Error("Die Tour wurde in der Excel-Datei inzwischen geändert oder gelöscht. Bitte neu laden.");
+      return row._row;
+    },
+    async change(fn, retry) {
+      const f = await this.read();
+      fn(f);
+      const body = await f.file.save();
+      try {
+        await gfetch(`/drives/${f.item.parentReference.driveId}/items/${f.item.id}/content`, {
+          method: "PUT", body,
+          headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "If-Match": f.item.eTag }
+        });
+      } catch (e) {
+        if (e.status === 412 && !retry) return this.change(fn, true);
+        if (e.status === 412) throw new Error("Die Datei wurde gleichzeitig geändert. Bitte nochmals versuchen.");
+        if (e.status === 423) throw new Error("Die Datei ist gerade in Excel geöffnet. Bitte dort schliessen und nochmals versuchen.");
+        throw e;
       }
-      return { rows, idx, width: header.length, emptyRow, dataRows: values.length - 1 };
-    },
-    toValues(t, meta) {
-      const arr = new Array(meta.width).fill("");
-      const out = Object.assign({}, t, { datum: toSerial(t.datum), hoehe: t.hoehe === "" || t.hoehe == null ? "" : Number(t.hoehe), hm: t.hm === "" || t.hm == null ? "" : Number(t.hm) });
-      for (const [, key] of COLS) arr[meta.idx[key]] = out[key] == null ? "" : out[key];
-      return [arr];
-    },
-    async findRow(id) {
-      const meta = await this.read();
-      const row = meta.rows.find((x) => x.id === id);
-      if (!row) throw new Error("Eintrag nicht mehr in der Excel-Datei gefunden. Bitte neu laden.");
-      return { meta, row };
     },
     async load() { return (await this.read()).rows; },
-    async add(t) {
-      const meta = await this.read();
-      const values = this.toValues(t, meta);
-      if (meta.emptyRow >= 0) {
-        await gfetch((await this.tbl()) + `/rows/itemAt(index=${meta.emptyRow})`, { method: "PATCH", body: JSON.stringify({ values }) });
-      } else {
-        await gfetch((await this.tbl()) + "/rows", { method: "POST", body: JSON.stringify({ index: null, values }) });
-      }
-    },
-    async update(t) {
-      const { meta, row } = await this.findRow(t.id);
-      await gfetch((await this.tbl()) + `/rows/itemAt(index=${row._row})`, { method: "PATCH", body: JSON.stringify({ values: this.toValues(t, meta) }) });
-    },
-    async remove(id) {
-      const { meta, row } = await this.findRow(id);
-      if (meta.dataRows <= 1) {
-        // Eine Excel-Tabelle braucht mindestens eine Zeile: leeren statt löschen
-        const empty = [new Array(meta.width).fill("")];
-        await gfetch((await this.tbl()) + `/rows/itemAt(index=${row._row})`, { method: "PATCH", body: JSON.stringify({ values: empty }) });
-      } else {
-        await gfetch((await this.tbl()) + `/rows/itemAt(index=${row._row})`, { method: "DELETE" });
-      }
-    }
+    add(t) { return this.change((f) => f.file.add(this.toValues(t, f.idx))); },
+    update(t, orig) { return this.change((f) => f.file.update(this.findRow(f.rows, orig), this.toValues(t, f.idx))); },
+    remove(orig) { return this.change((f) => f.file.remove(this.findRow(f.rows, orig))); }
   };
 
   const store = DEMO ? DemoStore : ExcelStore;
@@ -385,7 +376,7 @@
       hm: $("f-hm").value === "" ? "" : Math.round(Number($("f-hm").value)),
       partner: $("f-partner").value.split(",").map((s) => s.trim()).filter(Boolean).join(", "),
       bem: $("f-bem").value.trim(),
-      id: state.editing ? state.editing.id : newId()
+      id: (state.editing && state.editing.id) || newId()
     };
     if (!/^\d{4}-\d{2}-\d{2}$/.test(tour.datum)) return formError("Bitte ein Datum wählen.");
     if (!tour.gipfel) return formError(t.place + " fehlt.");
@@ -394,7 +385,7 @@
     formError("");
     busy(true);
     try {
-      if (state.editing) await store.update(tour); else await store.add(tour);
+      if (state.editing) await store.update(tour, state.editing); else await store.add(tour);
       busy(false);
       await reload();
       show("list");
@@ -410,7 +401,7 @@
     if (!confirm(`Tour «${t.gipfel}» vom ${fmtDate(t.datum)} wirklich löschen?`)) return;
     busy(true);
     try {
-      await store.remove(t.id);
+      await store.remove(t);
       busy(false);
       await reload();
       show("list");
@@ -435,7 +426,6 @@
 
   async function testConnection() {
     localStorage.setItem("tb-path", $("s-path").value.trim());
-    ExcelStore.baseCache = null;
     if (DEMO) { status("status-settings", "Demo-Modus: keine Verbindung nötig.", "ok"); return; }
     if (!account) { status("status-settings", "Bitte zuerst anmelden.", "err"); return; }
     busy(true);
