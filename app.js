@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "1.3";
+  const VERSION = "1.4";
   const CFG = Object.assign({ clientId: "", tableName: "tblTouren", routesTable: "tblRouten", authority: "https://login.microsoftonline.com/consumers" },
     window.TOURENBUCH_CONFIG || {});
   const SCOPES = ["User.Read", "Files.ReadWrite"];
@@ -280,7 +280,77 @@
   const store = DEMO ? DemoStore : ExcelStore;
 
   // ---------- Zustand ----------
-  const state = { tours: [], loaded: false, filter: "Alle", search: "", editing: null, routen: [], open: 0, art: "Skitour", view: "home" };
+  const PAGE = 200;
+  const noFilter = () => ({ jahrVon: "", jahrBis: "", art: "", gebiet: "", gipfel: "", route: "", gradVon: "", gradBis: "",
+    hoeheVon: "", hoeheBis: "", hmVon: "", hmBis: "", partner: "", abs: 0, schoen: 0 });
+  const state = { tours: [], loaded: false, filter: noFilter(), search: "", limit: PAGE, year: String(new Date().getFullYear()),
+    editing: null, back: "home", routen: [], art: "Skitour", view: "home" };
+
+  // ---------- Suche und Filter ----------
+  const yearOf = (t) => (/^\d{4}/.test(t.datum) ? String(t.datum).slice(0, 4) : "");
+  const splitNames = (s) => String(s || "").split(/[,&]|\s+und\s+/).map((x) => x.trim()).filter(Boolean);
+  function years() {
+    return [...new Set([String(new Date().getFullYear()), ...state.tours.map(yearOf).filter(Boolean)])].sort().reverse();
+  }
+  // Grenzen dürfen leer oder vertauscht sein; Einträge ohne Wert passen nur ohne Grenze
+  function inRange(v, a, b) {
+    if (a === "" && b === "") return true;
+    if (v === "" || v == null || v < 0 || isNaN(v)) return false;
+    let lo = a === "" ? -Infinity : Number(a), hi = b === "" ? Infinity : Number(b);
+    if (lo > hi) [lo, hi] = [hi, lo];
+    return Number(v) >= lo && Number(v) <= hi;
+  }
+  const routesOf = (t) => (t.routen && t.routen.length ? t.routen : [{ name: t.route, grad: t.grad, laenge: t.hm, abs: 0, schoen: 0 }]);
+  const hasRouteFilter = (f) => !!(f.route || f.gradVon || f.gradBis || f.hmVon !== "" || f.hmBis !== "" || f.abs || f.schoen);
+  // Beim Felsklettern muss dieselbe Route alle Angaben erfüllen
+  function matchingRoutes(t, f) {
+    const ty = typeOf(t.art);
+    const pos = (g) => (g === "" ? "" : ty ? ty.scale.indexOf(g) : -1);
+    return routesOf(t).filter((r) => (!f.route || norm(r.name) === norm(f.route))
+      && inRange(pos(r.grad || ""), pos(f.gradVon), pos(f.gradBis)) && inRange(r.laenge, f.hmVon, f.hmBis)
+      && (r.abs || 0) >= f.abs && (r.schoen || 0) >= f.schoen);
+  }
+  function matches(t, f) {
+    return inRange(yearOf(t), f.jahrVon, f.jahrBis) && (!f.art || t.art === f.art)
+      && (!f.gebiet || norm(t.gebiet) === norm(f.gebiet)) && (!f.gipfel || norm(t.gipfel) === norm(f.gipfel))
+      && inRange(t.hoehe, f.hoeheVon, f.hoeheBis)
+      && (!f.partner || splitNames(t.partner).some((p) => norm(p) === norm(f.partner)))
+      && (!hasRouteFilter(f) || matchingRoutes(t, f).length > 0);
+  }
+  const words = () => norm(state.search).split(" ").filter(Boolean);
+  function matchesText(t, ws) {
+    if (!ws.length) return true;
+    const text = norm([fmtDate(t.datum), t.art, t.gebiet, t.gipfel, t.hoehe, t.route, t.grad, t.hm, t.partner, t.bem,
+      ...(t.routen || []).flatMap((r) => [r.name, r.grad])].join(" "));
+    return ws.every((w) => text.includes(w));
+  }
+  const results = () => { const ws = words(); return state.tours.filter((t) => matches(t, state.filter) && matchesText(t, ws)); };
+
+  function setArt(f, art) {
+    const a = typeOf(f.art), b = typeOf(art);
+    f.art = art;
+    if (!b || !a || a.scale !== b.scale) { f.gradVon = ""; f.gradBis = ""; }
+    if (!b || !a || a.amountUnit !== b.amountUnit) { f.hmVon = ""; f.hmBis = ""; }
+    if (b && !b.multi) { f.abs = 0; f.schoen = 0; }
+  }
+  const span = (a, b, unit) => { const u = unit ? " " + unit : "";
+    return a !== "" && b !== "" ? (String(a) === String(b) ? a + u : `${a}–${b}${u}`) : a !== "" ? `ab ${a}${u}` : `bis ${b}${u}`; };
+  // Aktive Filter als Text, mit Funktion zum Entfernen
+  function activeFilters() {
+    const f = state.filter, out = [], ty = typeOf(f.art);
+    const add = (on, text, clear) => { if (on) out.push({ text, clear }); };
+    const range = (a, b, pre, unit) => add(f[a] !== "" || f[b] !== "", pre + span(f[a], f[b], unit), () => { f[a] = ""; f[b] = ""; });
+    range("jahrVon", "jahrBis", "", "");
+    add(f.art, f.art, () => setArt(f, ""));
+    for (const k of ["gebiet", "gipfel", "route"]) add(f[k], f[k], () => { f[k] = ""; });
+    range("gradVon", "gradBis", "", "");
+    range("hoeheVon", "hoeheBis", "Höhe ", "m");
+    range("hmVon", "hmBis", ty && ty.amountUnit === "m" ? "Länge " : "", ty ? ty.amountUnit : "");
+    add(f.partner, "mit " + f.partner, () => { f.partner = ""; });
+    add(f.abs, "Absicherung ab " + f.abs + " ★", () => { f.abs = 0; });
+    add(f.schoen, "Schönheit ab " + f.schoen + " ★", () => { f.schoen = 0; });
+    return out;
+  }
 
   async function reload() {
     busy(true);
@@ -301,14 +371,20 @@
   // ---------- Ansichten ----------
   function show(view) {
     state.view = view;
-    for (const v of ["home", "list", "form", "settings"]) $("view-" + v).hidden = v !== view;
-    document.body.classList.toggle("form-open", view === "form");
+    for (const v of ["home", "list", "filter", "form", "settings"]) $("view-" + v).hidden = v !== view;
+    document.body.classList.toggle("form-open", view === "form" || view === "filter");
     document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     window.scrollTo(0, 0);
   }
 
   function renderHome() {
-    const year = String(new Date().getFullYear());
+    const ys = years();
+    if (!ys.includes(state.year)) state.year = ys[0];
+    const year = state.year, at = ys.indexOf(year);
+    $("year-select").replaceChildren(...ys.map((y) => el("option", { value: y }, y)));
+    $("year-select").value = year;
+    $("year-prev").disabled = at === ys.length - 1;
+    $("year-next").disabled = at === 0;
     $("th-year").textContent = year;
     $("lbl-year").textContent = "Total " + year;
     const body = $("counts-body");
@@ -316,9 +392,11 @@
     let ty = 0, ta = 0;
     for (const t of TYPES) {
       const all = state.tours.filter((x) => x.art === t.key);
-      const yr = all.filter((x) => String(x.datum).startsWith(year));
+      const yr = all.filter((x) => yearOf(x) === year);
       ty += yr.length; ta += all.length;
-      body.append(el("tr", { class: "tap", onclick: () => { state.filter = t.key; renderList(); show("list"); } },
+      body.append(el("tr", { class: "tap", onclick: () => {
+        state.filter = Object.assign(noFilter(), { art: t.key, jahrVon: year, jahrBis: year });
+        clearSearch(); renderList(); show("list"); } },
         el("td", null, el("span", { class: "dot", style: "background:" + t.color }), t.key),
         el("td", null, String(yr.length)), el("td", null, String(all.length))));
     }
@@ -326,29 +404,42 @@
     $("total-all").textContent = state.loaded ? ta : "–";
   }
 
-  function renderPills() {
-    const box = $("filter-pills");
-    box.replaceChildren();
-    for (const k of ["Alle", ...TYPES.map((t) => t.key)]) {
-      box.append(el("button", { class: state.filter === k ? "on" : "", onclick: () => { state.filter = k; renderList(); } }, k));
-    }
+  function stepYear(d) {
+    const ys = years();
+    state.year = ys[Math.min(ys.length - 1, Math.max(0, ys.indexOf(state.year) + d))];
+    renderHome();
+  }
+  function clearSearch() { state.search = ""; $("search").value = ""; }
+
+  function renderChips() {
+    const act = activeFilters();
+    $("btn-filter").textContent = act.length ? `Filter (${act.length})` : "Filter";
+    $("btn-filter").classList.toggle("on", act.length > 0);
+    $("chips").replaceChildren(...act.map((a) => el("button", { type: "button", "aria-label": "Filter entfernen: " + a.text,
+      onclick: () => { a.clear(); renderList(); } }, a.text + " ✕")));
+    if (act.length > 1) $("chips").append(el("button", { type: "button", class: "plain", onclick: () => { state.filter = noFilter(); renderList(); } }, "Alle löschen"));
+    $("chips").hidden = !act.length;
   }
 
-  function renderList() {
-    renderPills();
-    const q = norm(state.search);
-    const list = state.tours
-      .filter((t) => state.filter === "Alle" || t.art === state.filter)
-      .filter((t) => !q || norm([t.gipfel, t.gebiet, t.route, t.partner, t.bem, t.grad, ...(t.routen || []).map((r) => r.name)].join(" ")).includes(q))
+  function renderList(more) {
+    if (!more) state.limit = PAGE;
+    renderChips();
+    const ws = words();
+    const list = results()
       .sort((a, b) => (b.datum > a.datum ? 1 : b.datum < a.datum ? -1 : String(b.id).localeCompare(String(a.id))));
+    $("hits").textContent = !state.loaded ? "" : list.length === state.tours.length ? `${list.length} Touren` : `${list.length} von ${state.tours.length} Touren`;
+    $("btn-more").hidden = list.length <= state.limit;
     const ul = $("entries");
     ul.replaceChildren();
     if (!list.length) {
       ul.append(el("li", { class: "empty" }, state.loaded ? "Keine Touren gefunden." : "Noch nichts geladen."));
       return;
     }
-    for (const t of list) {
+    const byRoute = hasRouteFilter(state.filter);
+    for (const t of list.slice(0, state.limit)) {
       const ty = typeOf(t.art);
+      const hit = (t.routen || []).length < 2 ? [] : byRoute ? matchingRoutes(t, state.filter)
+        : ws.length ? t.routen.filter((r) => ws.some((w) => w.length > 1 && norm(r.name).includes(w))) : [];
       const amount = t.hm !== "" && t.hm != null ? `${t.hm} ${ty ? ty.amountUnit : ""}` : "";
       const right = [t.grad, amount].filter(Boolean).join(" · ");
       const n = (t.routen || []).length;
@@ -358,9 +449,53 @@
           el("span", null, el("span", { class: "dot", style: "background:" + (ty ? ty.color : "#999") }), `${fmtDate(t.datum)} · ${t.art}`),
           el("span", null, right)),
         el("p", { class: "title" }, [[t.gipfel, t.hoehe !== "" && t.hoehe != null ? t.hoehe + " m" : ""].filter(Boolean).join(", "), t.gebiet ? "(" + t.gebiet + ")" : ""].filter(Boolean).join(" ")),
-        sub ? el("p", { class: "sub" }, sub) : null));
+        sub ? el("p", { class: "sub" }, sub) : null,
+        hit.length ? el("p", { class: "match" }, (hit.length > 1 ? "Passende Routen: " : "Passende Route: ") + hit.map((r) => [r.name, r.grad].filter(Boolean).join(" ")).join(", ")) : null));
     }
   }
+
+  // ---------- Filterseite ----------
+  const GROUPS = { gebiet: ["gebiet"], gipfel: ["gipfel"], route: ["route"], partner: ["partner"] };
+  // Auswahl nur mit Werten, die zu den übrigen Filtern passen
+  function choices(key) {
+    const f = Object.assign({}, state.filter);
+    for (const k of GROUPS[key]) f[k] = "";
+    const ws = words();
+    const tours = state.tours.filter((t) => matches(t, f) && matchesText(t, ws));
+    const vals = tours.flatMap((t) => key === "partner" ? splitNames(t.partner) : key === "route" ? matchingRoutes(t, f).map((r) => r.name) : [t[key]]);
+    const seen = new Map();
+    for (const v of uniq([...vals, state.filter[key]])) if (!seen.has(norm(v))) seen.set(norm(v), v);
+    return [...seen.values()];
+  }
+  function fillSelect(id, items, value, empty) {
+    $(id).replaceChildren(el("option", { value: "" }, empty), ...items.map((v) => el("option", { value: v }, v)));
+    const same = items.find((v) => norm(v) === norm(value));
+    $(id).value = same == null ? "" : same;
+  }
+  function renderFilter() {
+    const f = state.filter, ty = typeOf(f.art);
+    fillSelect("flt-jahrVon", years(), f.jahrVon, "–");
+    fillSelect("flt-jahrBis", years(), f.jahrBis, "–");
+    fillSelect("flt-art", TYPES.map((t) => t.key), f.art, "Alle");
+    for (const k of Object.keys(GROUPS)) fillSelect("flt-" + k, choices(k), f[k], "Alle");
+    $("flt-lbl-gipfel").textContent = ty ? ty.place : "Gipfel / Klettergarten";
+    for (const k of ["gradVon", "gradBis"]) { fillSelect("flt-" + k, ty ? ty.scale : [], f[k], "–"); $("flt-" + k).disabled = !ty; }
+    const unit = ty ? (ty.amountUnit === "m" ? "Länge" : "Höhenmeter") : "HM / Länge";
+    $("flt-lbl-hmVon").textContent = unit + " von";
+    $("flt-lbl-hmBis").textContent = unit + " bis";
+    for (const k of ["hmVon", "hmBis"]) $("flt-" + k).disabled = !ty;
+    for (const k of ["hoeheVon", "hoeheBis", "hmVon", "hmBis"]) if (document.activeElement !== $("flt-" + k)) $("flt-" + k).value = f[k];
+    $("flt-hint").hidden = !!ty;
+    $("flt-stars").hidden = !!ty && !ty.multi;
+    $("flt-stars").replaceChildren(starsInput("Absicherung mind.", f, "abs", filterCount), starsInput("Schönheit mind.", f, "schoen", filterCount));
+    filterCount();
+  }
+  function filterCount() {
+    const n = results().length;
+    $("btn-apply").textContent = n === 1 ? "1 Tour anzeigen" : `${n} Touren anzeigen`;
+  }
+  function openFilter() { renderFilter(); show("filter"); }
+  function closeFilter() { renderList(); show("list"); }
 
   // ---------- Formular ----------
   function uniq(arr) { return [...new Set(arr.map((s) => String(s || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "de")); }
@@ -392,7 +527,7 @@
   }
 
   // ---------- Routen beim Felsklettern ----------
-  const emptyRoute = () => ({ name: "", grad: "", laenge: "", abs: 0, schoen: 0 });
+  const emptyRoute = () => ({ name: "", grad: "", laenge: "", abs: 0, schoen: 0, open: true });
   const isBlank = (r) => !r.name.trim() && !r.grad && r.laenge === "" && !r.abs && !r.schoen;
 
   function star(on) {
@@ -408,11 +543,11 @@
     return el("span", { class: "stars small", role: "img", "aria-label": n ? n + " von 5 Sternen" : "keine Bewertung" }, ...[1, 2, 3, 4, 5].map((i) => star(i <= n)));
   }
   // Gleichen Stern nochmals antippen löscht die Bewertung
-  function starsInput(label, r, key) {
+  function starsInput(label, r, key, changed) {
     const box = el("span", { class: "stars", role: "group", "aria-label": label });
     const draw = () => box.replaceChildren(...[1, 2, 3, 4, 5].map((i) => el("button", {
       type: "button", "aria-label": `${label}: ${i} von 5 Sternen`, "aria-pressed": String(r[key] === i),
-      onclick: () => { r[key] = r[key] === i ? 0 : i; draw(); box.children[i - 1].focus({ preventScroll: true }); }
+      onclick: () => { r[key] = r[key] === i ? 0 : i; draw(); box.children[i - 1].focus({ preventScroll: true }); if (changed) changed(); }
     }, star(i <= r[key]))));
     draw();
     return el("div", { class: "rate" }, el("span", null, label), box);
@@ -420,14 +555,35 @@
 
   function addRoute() {
     if (state.routen.length >= MAX_ROUTES) return;
-    const cur = state.routen[state.open];
-    if (!cur.name.trim()) return formError(`Route ${state.open + 1}: Bitte zuerst den Namen eintragen.`);
+    const last = state.routen[state.routen.length - 1];
+    if (!last.name.trim()) {
+      last.open = true;
+      renderRoutes(true);
+      return formError(`Route ${state.routen.length}: Bitte zuerst den Namen eintragen.`);
+    }
     formError("");
-    // Eine bereits begonnene leere Route am Schluss wiederverwenden
-    if (!isBlank(state.routen[state.routen.length - 1])) state.routen.push(emptyRoute());
-    state.open = state.routen.length - 1;
+    state.routen.push(emptyRoute());
     renderRoutes(true);
   }
+  function chevron(up) {
+    const NS = "http://www.w3.org/2000/svg";
+    const s = document.createElementNS(NS, "svg");
+    s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", up ? "chev up" : "chev");
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", "M6 9l6 6 6-6");
+    s.append(p);
+    return s;
+  }
+  // «+» steht immer bei der letzten Route
+  function plusButton(i) {
+    return i === state.routen.length - 1 && i < MAX_ROUTES - 1
+      ? el("button", { type: "button", class: "plus", "aria-label": "Weitere Route", onclick: addRoute }, "+") : null;
+  }
+  function arrowButton(r, i) {
+    return el("button", { type: "button", class: "arrow", "aria-label": `Route ${i + 1} ${r.open ? "zuklappen" : "aufklappen"}`, onclick: () => toggleRoute(r) }, chevron(r.open));
+  }
+  function toggleRoute(r) { r.open = !r.open; renderRoutes(); }
+  function toggleAll() { const open = !state.routen.every((r) => r.open); state.routen.forEach((r) => { r.open = open; }); renderRoutes(); }
 
   function routeCard(r, i) {
     const name = el("input", { type: "text", placeholder: "Name der Route", autocomplete: "off", oninput: (e) => { r.name = e.target.value; } });
@@ -440,29 +596,34 @@
       oninput: (e) => { r.laenge = e.target.value === "" ? "" : Math.round(Number(e.target.value)); } });
     len.value = r.laenge;
     return el("div", { class: "route open" },
-      el("div", { class: "route-top" }, el("b", null, "Route " + (i + 1)),
-        state.routen.length < MAX_ROUTES ? el("button", { type: "button", class: "plus", "aria-label": "Weitere Route", onclick: addRoute }, "+") : null),
+      el("div", { class: "route-top" },
+        el("button", { type: "button", class: "toggle", "aria-expanded": "true", onclick: () => toggleRoute(r) }, el("b", null, "Route " + (i + 1))),
+        plusButton(i), arrowButton(r, i)),
       el("label", null, "Name", name),
       el("div", { class: "two" }, el("label", null, "Schwierigkeit (frz.)", grad), el("label", null, "Länge (m)", len)),
       starsInput("Absicherung", r, "abs"), starsInput("Schönheit", r, "schoen"),
       state.routen.length > 1 ? el("button", { type: "button", class: "link remove", onclick: () => {
         state.routen.splice(i, 1);
-        state.open = Math.min(i, state.routen.length - 1);
         formError("");
         renderRoutes();
       } }, "Route entfernen") : null);
   }
   function routeSummary(r, i) {
     const right = [r.grad, r.laenge !== "" ? r.laenge + " m" : ""].filter(Boolean).join(" · ");
-    return el("button", { type: "button", class: "route sum", onclick: () => { state.open = i; renderRoutes(); } },
-      el("span", { class: "l1" }, el("b", null, `${i + 1}. ${r.name || "(ohne Namen)"}`), el("span", null, right)),
-      el("span", { class: "l2" }, el("span", null, "Absicherung ", starsView(r.abs)), el("span", null, "Schönheit ", starsView(r.schoen))));
+    return el("div", { class: "route sum" },
+      el("button", { type: "button", class: "toggle", "aria-expanded": "false", onclick: () => toggleRoute(r) },
+        el("span", { class: "info" },
+          el("span", { class: "l1" }, el("b", null, `${i + 1}. ${r.name || "(ohne Namen)"}`), el("span", null, right)),
+          el("span", { class: "l2" }, el("span", null, "Absicherung ", starsView(r.abs)), el("span", null, "Schönheit ", starsView(r.schoen))))),
+      plusButton(i), arrowButton(r, i));
   }
   function renderRoutes(focus) {
     $("routes-count").textContent = `${state.routen.length} von ${MAX_ROUTES}`;
-    $("routes-list").replaceChildren(...state.routen.map((r, i) => (i === state.open ? routeCard(r, i) : routeSummary(r, i))));
+    $("routes-list").replaceChildren(...state.routen.map((r, i) => (r.open ? routeCard(r, i) : routeSummary(r, i))));
+    $("btn-all-routes").hidden = state.routen.length < 2;
+    $("btn-all-routes").textContent = state.routen.every((r) => r.open) ? "Alle zuklappen" : "Alle aufklappen";
     if (focus) {
-      const card = document.querySelector(".route.open");
+      const card = $("routes-list").lastElementChild;
       card.querySelector("input").focus({ preventScroll: true });
       card.scrollIntoView({ block: "center" });
     }
@@ -472,11 +633,11 @@
     // Ältere Einträge ohne Blatt «Routen»: bisherige Angaben als Route 1 übernehmen
     if (!list && t && t.art === "Felsklettern" && (t.route || t.grad || t.hm !== "")) list = [{ name: t.route, grad: t.grad, laenge: t.hm, abs: 0, schoen: 0 }];
     state.routen = (list || [emptyRoute()]).map((r) => ({ name: r.name, grad: r.grad, laenge: r.laenge, abs: r.abs, schoen: r.schoen }));
-    state.open = state.routen.length - 1;
+    if (state.routen.length === 1) state.routen[0].open = true;
     renderRoutes();
   }
 
-  function partnerNames() { return uniq(state.tours.flatMap((x) => String(x.partner || "").split(","))); }
+  function partnerNames() { return uniq(state.tours.flatMap((x) => splitNames(x.partner))); }
   function updatePartnerSuggestions() {
     const v = $("f-partner").value;
     const cut = v.lastIndexOf(",");
@@ -489,10 +650,11 @@
 
   function openForm(t) {
     state.editing = t || null;
+    state.back = state.view === "list" ? "list" : "home";
     $("form-title").textContent = t ? "Tour bearbeiten" : "Neue Tour";
     $("btn-delete").hidden = !t;
     $("form-error").hidden = true;
-    state.art = t && typeOf(t.art) ? t.art : (state.filter !== "Alle" ? state.filter : "Skitour");
+    state.art = t && typeOf(t.art) ? t.art : (state.filter.art && state.view === "list" ? state.filter.art : "Skitour");
     $("f-datum").value = t ? t.datum : today();
     $("f-gebiet").value = t ? t.gebiet : "";
     $("f-gipfel").value = t ? t.gipfel : "";
@@ -533,11 +695,11 @@
     if (t.multi) {
       const bad = state.routen.findIndex((r) => !isBlank(r) && (!r.name.trim() || (r.laenge !== "" && !(r.laenge >= 0))));
       if (bad >= 0) {
-        state.open = bad;
+        state.routen[bad].open = true;
         renderRoutes();
         return formError(`Route ${bad + 1}: ` + (state.routen[bad].name.trim() ? "Länge muss eine positive Zahl sein." : "Name fehlt."));
       }
-      tour.routen = state.routen.filter((r) => !isBlank(r)).map((r) => Object.assign({}, r, { name: r.name.trim() }));
+      tour.routen = state.routen.filter((r) => !isBlank(r)).map((r) => ({ name: r.name.trim(), grad: r.grad, laenge: r.laenge, abs: r.abs, schoen: r.schoen }));
       Object.assign(tour, { route: "", grad: "", hm: "" });
       summarize(tour);
     }
@@ -546,6 +708,8 @@
     try {
       if (state.editing) await store.update(tour, state.editing); else await store.add(tour);
       busy(false);
+      // Die gespeicherte Tour soll in der Liste sichtbar sein
+      if (!matches(tour, state.filter) || !matchesText(tour, words())) { state.filter = noFilter(); clearSearch(); }
       await reload();
       show("list");
     } catch (e) {
@@ -608,12 +772,29 @@
     $("btn-reload").addEventListener("click", reload);
     $("btn-new-home").addEventListener("click", () => openForm(null));
     $("btn-new-list").addEventListener("click", () => openForm(null));
-    $("btn-cancel").addEventListener("click", () => show(state.editing ? "list" : "home"));
+    $("btn-cancel").addEventListener("click", () => show(state.back));
     $("btn-save").addEventListener("click", saveForm);
     $("btn-delete").addEventListener("click", deleteTour);
     $("tour-form").addEventListener("submit", (e) => { e.preventDefault(); saveForm(); });
     $("f-partner").addEventListener("input", updatePartnerSuggestions);
     $("search").addEventListener("input", (e) => { state.search = e.target.value; renderList(); });
+    $("btn-more").addEventListener("click", () => { state.limit += PAGE; renderList(true); });
+    $("year-prev").addEventListener("click", () => stepYear(1));
+    $("year-next").addEventListener("click", () => stepYear(-1));
+    $("year-select").addEventListener("change", (e) => { state.year = e.target.value; renderHome(); });
+    $("btn-all-routes").addEventListener("click", toggleAll);
+    $("btn-filter").addEventListener("click", openFilter);
+    $("btn-filter-close").addEventListener("click", closeFilter);
+    $("btn-apply").addEventListener("click", closeFilter);
+    $("btn-filter-reset").addEventListener("click", () => { state.filter = noFilter(); clearSearch(); renderFilter(); });
+    $("filter-form").addEventListener("submit", (e) => { e.preventDefault(); closeFilter(); });
+    for (const k of ["jahrVon", "jahrBis", "gebiet", "gipfel", "route", "gradVon", "gradBis", "partner"])
+      $("flt-" + k).addEventListener("change", (e) => { state.filter[k] = e.target.value; renderFilter(); });
+    $("flt-art").addEventListener("change", (e) => { setArt(state.filter, e.target.value); renderFilter(); });
+    for (const k of ["hoeheVon", "hoeheBis", "hmVon", "hmBis"]) {
+      $("flt-" + k).addEventListener("input", (e) => { state.filter[k] = e.target.value === "" ? "" : Number(e.target.value); filterCount(); });
+      $("flt-" + k).addEventListener("change", renderFilter);
+    }
     $("btn-test").addEventListener("click", testConnection);
     $("btn-login").addEventListener("click", () => (account ? logout() : login()));
   }
