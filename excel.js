@@ -1,4 +1,4 @@
-/* Liest und ändert eine Tabelle direkt in einer .xlsx-Datei.
+/* Liest und ändert Tabellen direkt in einer .xlsx-Datei.
    Nur die betroffenen Zellen werden angepasst; Formate, Auswahllisten und andere Blätter bleiben erhalten. */
 window.ExcelFile = (function () {
   "use strict";
@@ -25,10 +25,22 @@ window.ExcelFile = (function () {
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + s;
   }
 
-  async function open(buffer, tableName) {
+  // tableNames: erste Tabelle ist Pflicht, weitere sind null, wenn sie fehlen
+  async function open(buffer, tableNames) {
     let zip;
     try { zip = await JSZip.loadAsync(buffer); } catch (e) { throw new Error("Die Datei ist keine gültige Excel-Datei (.xlsx)."); }
     const readDoc = async (p) => parseXml(await zip.file(p).async("string"));
+    const richText = (node) => all(node, "t").filter((t) => t.parentNode.localName !== "rPh").map((t) => t.textContent).join("");
+    const shared = zip.file("xl/sharedStrings.xml")
+      ? kids((await readDoc("xl/sharedStrings.xml")).documentElement, "si").map(richText) : [];
+    const sheets = new Map(); // Pfad -> Blatt, damit zwei Tabellen im selben Blatt denselben Stand sehen
+    const tables = {};
+    for (const [i, name] of tableNames.entries()) {
+      tables[name] = await openTable(name);
+      if (!tables[name] && i === 0) throw new Error(`Tabelle «${name}» in der Excel-Datei nicht gefunden.`);
+    }
+
+    async function openTable(tableName) {
 
     // Tabelle und zugehöriges Blatt suchen
     let tablePath = null, table = null;
@@ -36,7 +48,7 @@ window.ExcelFile = (function () {
       const d = await readDoc(p);
       if (d.documentElement.getAttribute("displayName") === tableName) { tablePath = p; table = d; break; }
     }
-    if (!table) throw new Error(`Tabelle «${tableName}» in der Excel-Datei nicht gefunden.`);
+    if (!table) return null;
     const tableFile = tablePath.split("/").pop();
     let sheetPath = null;
     for (const p of Object.keys(zip.files).filter((f) => /^xl\/worksheets\/_rels\/[^/]+\.rels$/.test(f))) {
@@ -47,17 +59,14 @@ window.ExcelFile = (function () {
       }
     }
     if (!sheetPath) throw new Error("Das Blatt zur Tabelle wurde nicht gefunden.");
-    const sheet = await readDoc(sheetPath);
+    if (!sheets.has(sheetPath)) {
+      const doc = await readDoc(sheetPath);
+      sheets.set(sheetPath, { doc, rowMap: new Map(kids(all(doc, "sheetData")[0], "row").map((r) => [+r.getAttribute("r"), r])) });
+    }
+    const { doc: sheet, rowMap } = sheets.get(sheetPath);
     const sheetData = all(sheet, "sheetData")[0];
-    const shared = zip.file("xl/sharedStrings.xml")
-      ? kids((await readDoc("xl/sharedStrings.xml")).documentElement, "si").map(richText) : [];
     const range = parseRef(table.documentElement.getAttribute("ref"));
 
-    const rowMap = new Map(kids(sheetData, "row").map((r) => [+r.getAttribute("r"), r]));
-
-    function richText(node) {
-      return all(node, "t").filter((t) => t.parentNode.localName !== "rPh").map((t) => t.textContent).join("");
-    }
     function findCell(r, c) {
       const row = rowMap.get(r);
       const ref = colName(c) + r;
@@ -152,6 +161,7 @@ window.ExcelFile = (function () {
     const isEmpty = (vals) => vals.every((v) => v === "");
 
     return {
+      store: () => zip.file(tablePath, toXml(table)),
       header: () => readRow(range.r1).map(String),
       // Datenzeilen: Index 0 = erste Zeile unter der Kopfzeile
       rows() {
@@ -185,10 +195,15 @@ window.ExcelFile = (function () {
         for (let c = range.c1; c <= range.c2; c++) setValue(range.r2, c, "");
         // Eine Excel-Tabelle braucht mindestens eine Datenzeile
         if (range.r2 > range.r1 + 1) setLastRow(range.r2 - 1);
-      },
+      }
+    };
+    }
+
+    return {
+      table: (name) => tables[name],
       async save() {
-        zip.file(sheetPath, toXml(sheet));
-        zip.file(tablePath, toXml(table));
+        for (const [p, s] of sheets) zip.file(p, toXml(s.doc));
+        for (const t of Object.values(tables)) if (t) t.store();
         // Excel soll die Übersicht beim nächsten Öffnen neu rechnen
         const wb = await readDoc("xl/workbook.xml");
         const calc = all(wb, "calcPr")[0];

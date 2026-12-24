@@ -61,9 +61,32 @@ label input, label select, label textarea { color: var(--text); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .place { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px; }
 
-.segmented { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--line); border-radius: 10px; padding: 2px; gap: 2px; margin-bottom: 12px; }
+.segmented { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--line); border-radius: 10px; padding: 2px; gap: 2px; margin-bottom: 12px; }
 .segmented button { border: 0; background: transparent; padding: 8px 2px; border-radius: 8px; font-size: 14px; cursor: pointer; }
 .segmented button.on { background: var(--card); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+
+.routes-head { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+#routes { margin-bottom: 12px; }
+.route { display: block; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.route.open { border-color: var(--accent); }
+.route.open input, .route.open select { background-color: var(--bg); }
+.route label { margin-bottom: 10px; }
+.route-top { display: flex; justify-content: space-between; align-items: center; min-height: 40px; margin-bottom: 4px; }
+.plus { border: 0; background: var(--accent); color: #fff; width: 40px; height: 40px; border-radius: 50%; font-size: 24px; line-height: 1; padding: 0; cursor: pointer; }
+.rate { display: flex; justify-content: space-between; align-items: center; min-height: 44px; font-size: 15px; }
+.stars { display: inline-flex; }
+.stars button { border: 0; background: none; padding: 7px 4px; line-height: 0; cursor: pointer; }
+.star { width: 30px; height: 30px; fill: none; stroke: #8e8e93; stroke-width: 1.5; stroke-linejoin: round; }
+.star.on { fill: #e8a200; stroke: #b87f00; }
+.stars.small { gap: 1px; }
+.stars.small .star { width: 14px; height: 14px; }
+.route.sum { cursor: pointer; }
+.route .l1 { display: flex; justify-content: space-between; gap: 8px; }
+.route .l1 b { font-weight: 600; overflow-wrap: anywhere; }
+.route .l1 > span { font-size: 14px; color: var(--muted); white-space: nowrap; }
+.route .l2 { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 13px; color: var(--muted); margin-top: 4px; }
+.route .l2 > span { display: inline-flex; align-items: center; gap: 5px; }
+.route .remove { color: var(--danger); font-size: 15px; }
 
 .pills { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0; padding-bottom: 2px; scrollbar-width: none; }
 .pills::-webkit-scrollbar { display: none; }
