@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "1.4";
+  const VERSION = "1.5";
   const CFG = Object.assign({ clientId: "", tableName: "tblTouren", routesTable: "tblRouten", authority: "https://login.microsoftonline.com/consumers" },
     window.TOURENBUCH_CONFIG || {});
   const SCOPES = ["User.Read", "Files.ReadWrite"];
@@ -11,6 +11,8 @@
 
   // ---------- Fachliche Definitionen ----------
   const SAC = ["L", "L+", "WS", "WS+", "ZS", "ZS+", "S", "S+", "SS", "SS+", "AS", "AS+"];
+  const HIKE = ["T1", "T2", "T3", "T4", "T5", "T6"];
+  const BIKE = ["S0", "S1", "S2", "S3", "S4", "S5"];
   const FR = [];
   for (let n = 3; n <= 8; n++) for (const l of ["a", "b", "c"]) FR.push(n + l, n + l + "+");
 
@@ -19,7 +21,9 @@
     { key: "Bergtour", short: "Berg", color: "#5a8f3c", scale: SAC, scaleName: "SAC", amount: "Höhenmeter", amountUnit: "HM", place: "Gipfel", route: "Route" },
     { key: "MSL", short: "MSL", color: "#c0742b", scale: FR, scaleName: "frz.", amount: "Länge (m)", amountUnit: "m", place: "Gipfel", route: "Route" },
     { key: "Felsklettern", short: "Fels", color: "#8e5bb5", scale: FR, scaleName: "frz.", amount: "Länge (m)", amountUnit: "m", place: "Klettergarten", route: "Route", multi: true },
-    { key: "Berglauf", short: "Lauf", color: "#2a9d8f", scale: SAC, scaleName: "SAC", amount: "Höhenmeter", amountUnit: "HM", place: "Gipfel", route: "Route" }
+    { key: "Berglauf", short: "Lauf", color: "#2a9d8f", scale: SAC, scaleName: "SAC", amount: "Höhenmeter", amountUnit: "HM", place: "Gipfel", route: "Route" },
+    { key: "Wanderung", short: "Wandern", color: "#8a6a45", scale: HIKE, scaleName: "SAC", amount: "Höhenmeter", amountUnit: "HM", place: "Gipfel / Ziel", route: "Route" },
+    { key: "Biketour", short: "Bike", color: "#d6457a", scale: BIKE, scaleName: "S-Skala", amount: "Höhenmeter", amountUnit: "HM", place: "Gipfel / Ziel", route: "Route" }
   ];
   const MAX_ROUTES = 12;
   const typeOf = (k) => TYPES.find((t) => t.key === k);
